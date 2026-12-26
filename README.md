@@ -37,7 +37,7 @@ flowchart LR
     I --> J["openapi.yaml / .json"]
 ```
 
-1. **The CLI** (`apps/cli`) finds the project file and starts the .NET analyzer as a child process.
+1. **The CLI** (`apps/cli`) finds the project file and starts the .NET analyzer as a child process. In the npm package, the TypeScript code is bundled into one file and the analyzer sits next to it.
 2. **The analyzer** (`analyzers/dotnet`, C#) opens the project through `MSBuildWorkspace`, so it sees the same compilation as the compiler: references, global usings, and nullable context. It then walks the Roslyn semantic model for controllers and DTOs.
 3. **The IR** is defined once in [`proto/parser.proto`](proto/parser.proto), and types are generated from it for both sides: C# through `Grpc.Tools` during `dotnet build`, TypeScript through `buf generate`. The analyzer writes the IR as proto3 JSON on stdout. The TypeScript side parses it and validates it (`checkIR`) before using it.
 4. **The generator** (`packages/generator`) maps the IR to an OpenAPI 3.1 document. It runs OpenAPI invariant checks (unique operation IDs, path parameters that match the template, resolvable `$ref`s, defined security schemes, and 3.1-style nullability) and serializes the result.
@@ -216,14 +216,7 @@ npm install -g astronaut-openapi
 npx astronaut-openapi analyze ./src/MyApi -o openapi.yaml
 ```
 
-The package is not on the npm registry until the first release is published. Until then, [build it from a checkout](#build-from-source) and install the file:
-
-```bash
-pnpm pack:npm
-npm install -g ./dist-npm/astronaut-openapi-0.1.0.tgz
-```
-
-The analyzer ships prebuilt inside the package, so installing it compiles nothing.
+The analyzer ships prebuilt inside the package, so installing it compiles nothing. The package is tested on Linux; it hasn't been tried on Windows or macOS yet.
 
 ## Build from source
 
@@ -246,6 +239,19 @@ pnpm build
 
 On Windows, if PowerShell blocks `pnpm` with an execution-policy error, use `pnpm.cmd`.
 
+To install your own build of the package globally:
+
+```bash
+pnpm pack:npm
+npm install -g ./dist-npm/astronaut-openapi-*.tgz
+```
+
+For development, `pnpm cli analyze <path>` runs the CLI from source through `tsx`, so you don't have to run `tsc` first. Keep these points in mind:
+
+- It runs with `apps/cli` as the working directory, so pass an **absolute** path.
+- pnpm prints its own banner to stdout, so use `-o` rather than redirecting stdout.
+- It doesn't build the analyzer. Run `pnpm build:analyzers` first.
+
 ## Tests
 
 ```bash
@@ -255,7 +261,7 @@ pnpm restore:fixtures   # once, before the end-to-end tests
 pnpm test:e2e           # analyzer to OpenAPI, compared with the expected files under fixtures/
 ```
 
-The end-to-end tests need `pnpm build` first. After an intended output change, run `pnpm test:e2e -u` and review the diff.
+The end-to-end tests need `pnpm build` first. `pnpm restore:fixtures` runs a Bash script; in PowerShell, run `scripts/restore-fixtures.ps1` instead. After an intended output change, run `pnpm test:e2e -u` and review the diff.
 
 ## Usage
 
@@ -286,12 +292,6 @@ astronaut analyze ./src/MyApi --json > openapi.json
 astronaut analyze ./MySolution.sln --strict -o openapi.yaml
 ```
 
-For development, `pnpm cli analyze <path>` runs the CLI from source through `tsx`, so you don't have to run `tsc` first. Keep these points in mind:
-
-- It runs with `apps/cli` as the working directory, so pass an **absolute** path.
-- pnpm prints its own banner to stdout, so use `-o` rather than redirecting stdout.
-- It doesn't build the analyzer. Run `pnpm build:analyzers` first.
-
 **Exit codes:**
 
 - `0`: success.
@@ -302,7 +302,20 @@ For development, `pnpm cli analyze <path>` runs the CLI from source through `tsx
   - A `--strict` check failed.
 - `2`: the analyzer DLL wasn't found or a fatal CLI error occurred.
 
-**Tip:** if the target project uses NuGet packages, run `dotnet restore` on it first. Without a restore, types from packages can't be resolved, and DTO properties that use them degrade to plain `object` schemas. ASTronaut reports unresolved references with warning `W008`.
+`astronaut --help` lists the commands and `astronaut --version` prints the installed version.
+
+**Diagnostic codes** are printed to stderr with the file and line they refer to:
+
+| Code | Meaning |
+| --- | --- |
+| `W003` | MSBuild reported a problem while loading the project or solution |
+| `W004` | A controller was skipped because it is an open generic |
+| `W005` | An action has `[Route]` but no HTTP verb attribute, so it was skipped |
+| `W007` | Several projects or solutions were found and one was picked |
+| `W008` | Some references could not be resolved, so the spec may be incomplete |
+| `E001` | The project could not be loaded |
+
+**Tip:** if the target project uses NuGet packages, run `dotnet restore` on it first. Without a restore, types from packages can't be resolved, and DTO properties that use them degrade to plain `object` schemas. ASTronaut reports unresolved references with warning `W008`. The analyzer is stopped if it runs for more than two minutes.
 
 ## What's supported
 
@@ -391,6 +404,7 @@ The `ASTRONAUT_DOTNET_ANALYZER` environment variable overrides the path to the a
 │       ├── Controllers/      # controller walker, route templates, results, auth, XML docs
 │       ├── SchemaInference/  # C# type → schema, data annotations, enum/naming-policy detection
 │       └── Diagnostics/      # warning/error codes (W003, W004, W005, W007, W008, E001)
+├── scripts/                  # npm package build and fixture restore
 ├── proto/parser.proto        # the IR contract between the two runtimes
 ├── fixtures/dotnet/          # sample projects and expected specs for the end-to-end tests
 └── global.json               # pins the .NET 8 SDK
