@@ -2,6 +2,7 @@ using System.Text.Json;
 using AsTronaut.Analyzer.Controllers;
 using AsTronaut.Analyzer.Ir;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace AsTronaut.Analyzer.SchemaInference;
 
@@ -171,6 +172,11 @@ public sealed class TypeToSchema
     {
         var members = enumType.GetMembers().OfType<IFieldSymbol>().Where(f => f.IsConst).ToList();
         var asString = _stringEnumsByDefault || HasStringEnumConverter(enumType);
+        var isFlags = AttributeReader.HasAttribute(enumType, "Flags");
+        var flagsDescription = isFlags
+            ? "Bit flags; values can be combined with bitwise OR. Members: "
+              + string.Join(", ", members.Select(f => $"{f.Name}={f.ConstantValue}"))
+            : "";
 
         if (asString)
         {
@@ -179,7 +185,8 @@ public sealed class TypeToSchema
             {
                 Kind = Schema.Types.Kind.Primitive,
                 PrimitiveType = "string",
-                Constraints = names.Count > 0 ? new Constraints { EnumValues = { names } } : null,
+                Description = flagsDescription,
+                Constraints = names.Count > 0 && !isFlags ? new Constraints { EnumValues = { names } } : null,
             };
         }
 
@@ -195,7 +202,8 @@ public sealed class TypeToSchema
             Kind = Schema.Types.Kind.Primitive,
             PrimitiveType = "integer",
             Format = format,
-            Constraints = values.Count > 0 ? new Constraints { EnumValues = { values } } : null,
+            Description = flagsDescription,
+            Constraints = values.Count > 0 && !isFlags ? new Constraints { EnumValues = { values } } : null,
         };
     }
 
@@ -325,6 +333,63 @@ public sealed class TypeToSchema
             Properties = { properties },
             RequiredProperties = { required },
         };
+    }
+
+    public List<ParamInfo> BuildQueryParams(INamedTypeSymbol type, bool valueTypesRequired = true)
+    {
+        var result = new List<ParamInfo>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        for (var t = type; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+        {
+            foreach (var member in t.GetMembers().OfType<IPropertySymbol>())
+            {
+                if (member.DeclaredAccessibility != Accessibility.Public) continue;
+                if (member.IsStatic || member.IsIndexer) continue;
+                if (member.GetMethod is null) continue;
+                if (member.SetMethod is not { DeclaredAccessibility: Accessibility.Public }) continue;
+                if (IsJsonIgnored(member)) continue;
+
+                var name = ResolveQueryName(member);
+                if (!seen.Add(name)) continue;
+
+                var schema = DataAnnotationReader.Apply(Map(member.Type), member);
+                var implicitlyRequired = IsRequiredMember(member.Type, requiredKeyword: false)
+                    && (valueTypesRequired || !member.Type.IsValueType)
+                    && !HasDefaultValue(member);
+                var required = member.IsRequired
+                    || DataAnnotationReader.HasRequired(member)
+                    || implicitlyRequired;
+
+                result.Add(new ParamInfo { Name = name, Schema = schema, Required = required });
+            }
+        }
+        return result;
+    }
+
+    private static string ResolveQueryName(IPropertySymbol member)
+    {
+        var attr = AttributeReader.FindAttribute(member, "FromQuery", "FromRoute");
+        if (attr is not null)
+        {
+            var name = AttributeReader.GetNamedStringArg(attr, "Name");
+            if (!string.IsNullOrEmpty(name)) return name!;
+        }
+        return member.Name;
+    }
+
+    private static bool HasDefaultValue(IPropertySymbol property)
+    {
+        foreach (var reference in property.DeclaringSyntaxReferences)
+        {
+            switch (reference.GetSyntax())
+            {
+                case PropertyDeclarationSyntax { Initializer: not null }:
+                case ParameterSyntax { Default: not null }:
+                    return true;
+            }
+        }
+        return false;
     }
 
     private Schema BuildTupleSchema(INamedTypeSymbol tuple)

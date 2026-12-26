@@ -276,7 +276,7 @@ For development, `pnpm cli analyze <path>` runs the CLI from source through `tsx
   - A `--strict` check failed.
 - `2`: the analyzer DLL wasn't found or a fatal CLI error occurred.
 
-**Tip:** if the target project uses NuGet packages, run `dotnet restore` on it first. Without a restore, types from packages can't be resolved, and DTO properties that use them degrade to plain `object` schemas without a warning.
+**Tip:** if the target project uses NuGet packages, run `dotnet restore` on it first. Without a restore, types from packages can't be resolved, and DTO properties that use them degrade to plain `object` schemas. ASTronaut reports unresolved references with warning `W008`.
 
 ## What's supported
 
@@ -316,7 +316,7 @@ For development, `pnpm cli analyze <path>` runs the CLI from source through `tsx
 - These data annotations are supported: `[Required]`, `[StringLength]`, `[MinLength]`, `[MaxLength]`, `[Length]`, `[Range]` (including the exclusive bounds), `[RegularExpression]`, `[EmailAddress]`, `[Url]`, `[Phone]` and `[DataType]`.
 - These `System.Text.Json` features are supported: `[JsonPropertyName]`, `[JsonIgnore]` (unconditional or `Always`), `[JsonInclude]` fields, and `[JsonPolymorphic]` with `[JsonDerivedType]`, which becomes `oneOf` with a `discriminator`. Newtonsoft's `[JsonProperty]` is also read.
 - Property naming defaults to camelCase. Snake case, kebab case and as-is naming are detected from a `JsonSerializerOptions.PropertyNamingPolicy = ...` assignment in the project.
-- Enums are integers by default. They become strings if a `JsonStringEnumConverter` (or Newtonsoft `StringEnumConverter`) is created anywhere in the project, or if the enum has a string-enum `[JsonConverter]`. Member names honor `[JsonPropertyName]` and `[EnumMember]`.
+- Enums are integers by default. They become strings if a `JsonStringEnumConverter` (or Newtonsoft `StringEnumConverter`) is created anywhere in the project, or if the enum has a string-enum `[JsonConverter]`. Member names honor `[JsonPropertyName]` and `[EnumMember]`. Numeric `[Flags]` enums have no `enum` list; their bit values are written in the description.
 
 **Auth**
 - `[Authorize]` on an action, its controller or a base class adds an operation-level `security` requirement. `[AllowAnonymous]` removes it.
@@ -336,12 +336,12 @@ For development, `pnpm cli analyze <path>` runs the CLI from source through `tsx
 
 - **Minimal APIs are not supported.** `app.MapGet(...)` and the other `Map*` endpoints are not analyzed, and neither are conventional (non-attribute) routes. Only attribute-routed controllers are found.
 - **A method-level `[Route]` is ignored.** Only the class-level `[Route]` and the templates on the HTTP verb attributes are combined.
-- **Response inference is syntactic.** It recognizes direct `return Helper(...)` calls and expression bodies. A result stored in a variable and returned later falls back to the return type.
+- **Response inference is syntactic.** It recognizes direct `return Helper(...)` calls, including those in expression bodies, conditional and switch arms, and functions passed to `Match(...)`. A result stored in a variable and returned later falls back to the return type.
 - **Interface-typed parameters are treated as injected services**, even when an interface is used as a request DTO.
 - **With nullable reference types disabled** (`<Nullable>disable</Nullable>`), reference-type properties are only required when marked `[Required]` or `required`.
 - **Auth details are approximate.** Authorization policies and roles have no OpenAPI equivalent and are ignored. A custom scheme name is emitted as an HTTP bearer scheme. For `oauth2` and `openIdConnect`, the token URL and discovery URL can't be known from source, so placeholder `https://example.com/...` values are written, with a description saying so.
 - **Some fields are never filled in:** no `servers`, no examples or default values, and no response headers.
-- **Every public type reachable from an endpoint goes into `components.schemas`**, including nested types.
+- **Every public type reachable from an endpoint goes into `components.schemas`**, including nested types. Schemas that nothing references are left out.
 - **Serializer configuration is detected with a heuristic.** If a `JsonStringEnumConverter` or naming-policy assignment appears anywhere in the project's source, it applies to the whole project, regardless of which serializer options it was registered on.
 - There's no automated test suite yet. CI only builds the project (`pnpm gen:proto`, then `pnpm build`), and behavior is verified by running the CLI against real projects.
 
@@ -366,7 +366,7 @@ The `ASTRONAUT_DOTNET_ANALYZER` environment variable overrides the path to the a
 │       ├── Discovery/        # project/solution resolution, MSBuildWorkspace loading
 │       ├── Controllers/      # controller walker, route templates, results, auth, XML docs
 │       ├── SchemaInference/  # C# type → schema, data annotations, enum/naming-policy detection
-│       └── Diagnostics/      # warning/error codes (W003, W004, W007, E001)
+│       └── Diagnostics/      # warning/error codes (W003, W004, W007, W008, E001)
 ├── proto/parser.proto        # the IR contract between the two runtimes
 └── global.json               # pins the .NET 8 SDK
 ```
