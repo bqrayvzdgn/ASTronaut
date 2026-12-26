@@ -34,7 +34,6 @@ public sealed class ControllerWalker
     private readonly SchemaContext _schemaContext;
     private readonly bool _stringEnums;
     private readonly JsonNamingPolicyKind? _namingPolicy;
-    private readonly HashSet<string> _operationIds = new(StringComparer.Ordinal);
 
     public ControllerWalker(Compilation compilation, string repoRoot, SchemaContext schemaContext)
     {
@@ -216,11 +215,17 @@ public sealed class ControllerWalker
 
     private static string CombineRoutes(string classRoute, string methodRoute)
     {
-        if (string.IsNullOrEmpty(methodRoute)) return classRoute;
-        if (methodRoute.StartsWith("/")) return methodRoute;
+        if (string.IsNullOrEmpty(methodRoute)) return AsAbsolute(classRoute);
+        if (IsAbsoluteTemplate(methodRoute)) return AsAbsolute(methodRoute);
         if (string.IsNullOrEmpty(classRoute)) return methodRoute;
         return classRoute.TrimEnd('/') + "/" + methodRoute.TrimStart('/');
     }
+
+    private static bool IsAbsoluteTemplate(string template) =>
+        template.StartsWith("/") || template.StartsWith("~/");
+
+    private static string AsAbsolute(string template) =>
+        template.StartsWith("~/") ? template.Substring(1) : template;
 
     private static string ApplyPlaceholders(string template, string typeName, string methodName)
     {
@@ -281,16 +286,6 @@ public sealed class ControllerWalker
             : typeName;
     }
 
-    private string UniqueOperationId(string baseId, string tag)
-    {
-        if (_operationIds.Add(baseId)) return baseId;
-        var qualified = $"{tag}_{baseId}";
-        if (_operationIds.Add(qualified)) return qualified;
-        var n = 2;
-        while (!_operationIds.Add($"{baseId}_{n}")) n++;
-        return $"{baseId}_{n}";
-    }
-
     private RouteInfo BuildRoute(
         IMethodSymbol method,
         string verb,
@@ -303,7 +298,7 @@ public sealed class ControllerWalker
         {
             Method = verb,
             Path = parsed.NormalizedPath,
-            OperationId = UniqueOperationId(method.Name, classTag),
+            OperationId = method.Name,
             Tags = { classTag },
             Source = MakeSourceLocation(method, filePath),
         };
@@ -317,7 +312,7 @@ public sealed class ControllerWalker
         var queryParams = new List<ParamInfo>();
         var headerParams = new List<ParamInfo>();
         BodyInfo? body = null;
-        var formFields = new List<ParamInfo>();
+        var formFields = new List<(ParamInfo Field, bool IsModel)>();
 
         var typeMapper = new TypeToSchema(_schemaContext, _stringEnums, _namingPolicy);
 
@@ -343,28 +338,24 @@ public sealed class ControllerWalker
                     UpsertPathParam(pathParams, paramInfo);
                     break;
                 case Binding.Query:
-                    AddQueryParams(queryParams, p, paramInfo);
+                    AddQueryParams(queryParams, p, paramInfo, typeMapper);
                     break;
                 case Binding.AsParameters:
-                    AddAsParameters(pathParams, queryParams, paramInfo, pathParamNames);
+                    AddAsParameters(pathParams, queryParams, p, paramInfo, pathParamNames, typeMapper);
                     break;
                 case Binding.Header:
                     headerParams.Add(paramInfo);
                     break;
                 case Binding.Body:
-                    if (IsFormBinding(p))
+                    body = new BodyInfo
                     {
-                        formFields.Add(paramInfo);
-                    }
-                    else
-                    {
-                        body = new BodyInfo
-                        {
-                            ContentType = "application/json",
-                            Schema = schema,
-                            Required = paramInfo.Required,
-                        };
-                    }
+                        ContentType = "application/json",
+                        Schema = schema,
+                        Required = paramInfo.Required,
+                    };
+                    break;
+                case Binding.Form:
+                    formFields.Add((paramInfo, IsFormModel(p.Type, schema)));
                     break;
                 case Binding.Service:
                     break;
@@ -374,7 +365,7 @@ public sealed class ControllerWalker
         routeInfo.PathParams.Add(pathParams);
         routeInfo.QueryParams.Add(queryParams);
         routeInfo.HeaderParams.Add(headerParams);
-        if (formFields.Count > 0)
+        if (body is null && formFields.Count > 0)
         {
             body = BuildFormBody(formFields);
         }
@@ -486,56 +477,97 @@ public sealed class ControllerWalker
         pathParams.Add(incoming);
     }
 
-    private enum Binding { Path, Query, Header, Body, Service, AsParameters }
+    private enum Binding { Path, Query, Header, Body, Form, Service, AsParameters }
+
+    private static bool IsFormModel(ITypeSymbol type, Schema schema) =>
+        !TypeClassifier.IsFormFileType(type)
+        && !TypeClassifier.IsSimpleType(type)
+        && schema.Kind is Schema.Types.Kind.Reference or Schema.Types.Kind.Object;
+
+    private static BodyInfo BuildFormBody(List<(ParamInfo Field, bool IsModel)> fields)
+    {
+        if (fields.Count == 1 && fields[0].IsModel)
+        {
+            return new BodyInfo
+            {
+                ContentType = "multipart/form-data",
+                Schema = fields[0].Field.Schema,
+                Required = fields[0].Field.Required,
+            };
+        }
+
+        var properties = new Dictionary<string, Schema>();
+        var required = new List<string>();
+        foreach (var (field, _) in fields)
+        {
+            if (properties.ContainsKey(field.Name)) continue;
+            properties[field.Name] = field.Schema;
+            if (field.Required) required.Add(field.Name);
+        }
+        return new BodyInfo
+        {
+            ContentType = "multipart/form-data",
+            Schema = new Schema
+            {
+                Kind = Schema.Types.Kind.Object,
+                Properties = { properties },
+                RequiredProperties = { required },
+            },
+            Required = required.Count > 0,
+        };
+    }
 
     private static Binding ResolveBinding(IParameterSymbol parameter, HashSet<string> pathParamNames)
     {
         if (AttributeReader.HasAttribute(parameter, "AsParameters")) return Binding.AsParameters;
         if (AttributeReader.HasAttribute(parameter, "FromBody")) return Binding.Body;
+        if (AttributeReader.HasAttribute(parameter, "FromForm")) return Binding.Form;
         if (AttributeReader.HasAttribute(parameter, "FromRoute")) return Binding.Path;
         if (AttributeReader.HasAttribute(parameter, "FromQuery")) return Binding.Query;
         if (AttributeReader.HasAttribute(parameter, "FromHeader")) return Binding.Header;
-        if (AttributeReader.HasAttribute(parameter, "FromForm")) return Binding.Body;
         if (AttributeReader.HasAttribute(parameter, "FromServices")
             || AttributeReader.HasAttribute(parameter, "FromKeyedServices"))
         {
             return Binding.Service;
         }
 
+        if (TypeClassifier.IsFormFileType(parameter.Type)) return Binding.Form;
         if (TypeClassifier.IsServiceType(parameter.Type)) return Binding.Service;
         if (pathParamNames.Contains(parameter.Name)) return Binding.Path;
         if (TypeClassifier.IsSimpleType(parameter.Type)) return Binding.Query;
         return Binding.Body;
     }
 
-    private void AddQueryParams(List<ParamInfo> queryParams, IParameterSymbol p, ParamInfo paramInfo)
+    private void AddQueryParams(
+        List<ParamInfo> queryParams, IParameterSymbol p, ParamInfo paramInfo, TypeToSchema typeMapper)
     {
         if (TypeClassifier.IsSimpleType(p.Type))
         {
             queryParams.Add(paramInfo);
             return;
         }
-        var obj = ResolveObjectSchema(paramInfo.Schema);
-        if (obj is null || obj.Properties.Count == 0)
+        var flattened = FlattenObjectParams(p, paramInfo, typeMapper, valueTypesRequired: false);
+        if (flattened is null)
         {
             queryParams.Add(paramInfo);
             return;
         }
-        var required = obj.RequiredProperties;
-        foreach (var kvp in obj.Properties)
-        {
-            queryParams.Add(new ParamInfo
-            {
-                Name = kvp.Key,
-                Schema = kvp.Value,
-                Required = required.Contains(kvp.Key),
-            });
-        }
+        queryParams.AddRange(flattened);
+    }
+
+    private List<ParamInfo>? FlattenObjectParams(
+        IParameterSymbol p, ParamInfo paramInfo, TypeToSchema typeMapper, bool valueTypesRequired)
+    {
+        var obj = ResolveObjectSchema(paramInfo.Schema);
+        if (obj is null || obj.Properties.Count == 0) return null;
+        if (p.Type is not INamedTypeSymbol named) return null;
+        var members = typeMapper.BuildQueryParams(named, valueTypesRequired);
+        return members.Count == 0 ? null : members;
     }
 
     private static string ResolveParamName(IParameterSymbol p)
     {
-        var attr = AttributeReader.FindAttribute(p, "FromHeader", "FromQuery", "FromRoute");
+        var attr = AttributeReader.FindAttribute(p, "FromHeader", "FromQuery", "FromRoute", "FromForm");
         if (attr is not null)
         {
             var name = AttributeReader.GetNamedStringArg(attr, "Name");
@@ -547,31 +579,26 @@ public sealed class ControllerWalker
     private void AddAsParameters(
         List<ParamInfo> pathParams,
         List<ParamInfo> queryParams,
+        IParameterSymbol p,
         ParamInfo paramInfo,
-        HashSet<string> pathParamNames)
+        HashSet<string> pathParamNames,
+        TypeToSchema typeMapper)
     {
-        var obj = ResolveObjectSchema(paramInfo.Schema);
-        if (obj is null || obj.Properties.Count == 0)
+        var flattened = FlattenObjectParams(p, paramInfo, typeMapper, valueTypesRequired: true);
+        if (flattened is null)
         {
             queryParams.Add(paramInfo);
             return;
         }
-        var required = obj.RequiredProperties;
-        foreach (var kvp in obj.Properties)
+        foreach (var member in flattened)
         {
-            var flattened = new ParamInfo
+            if (pathParamNames.Contains(member.Name))
             {
-                Name = kvp.Key,
-                Schema = kvp.Value,
-                Required = required.Contains(kvp.Key),
-            };
-            if (pathParamNames.Contains(kvp.Key))
-            {
-                UpsertPathParam(pathParams, flattened);
+                UpsertPathParam(pathParams, member);
             }
             else
             {
-                queryParams.Add(flattened);
+                queryParams.Add(member);
             }
         }
     }
@@ -592,43 +619,6 @@ public sealed class ControllerWalker
         var attr = AttributeReader.FindAttribute(method, attrName)
                    ?? AttributeReader.FindAttribute(method.ContainingType, attrName);
         return attr is null ? new List<string>() : AttributeReader.GetStringArgs(attr);
-    }
-
-    private static bool IsFormBinding(IParameterSymbol parameter) =>
-        AttributeReader.HasAttribute(parameter, "FromForm") || TypeClassifier.IsFormFileType(parameter.Type);
-
-    private static BodyInfo BuildFormBody(List<ParamInfo> formFields)
-    {
-        if (formFields.Count == 1)
-        {
-            var single = formFields[0];
-            return new BodyInfo
-            {
-                ContentType = "multipart/form-data",
-                Schema = single.Schema,
-                Required = single.Required,
-            };
-        }
-
-        var properties = new Dictionary<string, Schema>();
-        var required = new List<string>();
-        foreach (var field in formFields)
-        {
-            properties[field.Name] = field.Schema;
-            if (field.Required) required.Add(field.Name);
-        }
-
-        return new BodyInfo
-        {
-            ContentType = "multipart/form-data",
-            Schema = new Schema
-            {
-                Kind = Schema.Types.Kind.Object,
-                Properties = { properties },
-                RequiredProperties = { required },
-            },
-            Required = formFields.Any(f => f.Required),
-        };
     }
 
     private static List<ResponseInfo> BuildResponses(IMethodSymbol method, TypeToSchema mapper, string verb)
@@ -713,8 +703,8 @@ public sealed class ControllerWalker
         if (string.IsNullOrEmpty(_repoRoot)) return path.Replace('\\', '/');
         try
         {
-            var rel = Path.GetRelativePath(_repoRoot, path);
-            return rel.Replace('\\', '/');
+            var rel = Path.GetRelativePath(_repoRoot, path).Replace('\\', '/');
+            return rel.StartsWith("../", StringComparison.Ordinal) ? path.Replace('\\', '/') : rel;
         }
         catch
         {
