@@ -39,3 +39,13 @@ jobs:
       - run: pnpm restore:fixtures
 
       - run: pnpm test:e2e
+
+      # Build the npm package, install it outside the checkout and compare its
+      # output with the expected file.
+      - run: pnpm pack:npm
+      - name: Smoke test the installed package
+        run: |
+          npm install -g --prefix "$RUNNER_TEMP/prefix" ./dist-npm/*.tgz
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/prefix/bin/astronaut" analyze "$GITHUB_WORKSPACE/fixtures/dotnet/controllers-basic" -o smoke.yaml
+          diff "$GITHUB_WORKSPACE/fixtures/dotnet/controllers-basic/expected.openapi.yaml" smoke.yaml

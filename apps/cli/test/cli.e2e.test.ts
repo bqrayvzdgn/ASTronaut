@@ -13,7 +13,7 @@ import { fixturePath, goldenPath, normalizeEol, repoRoot, runCli } from "./suppo
 
 let analyzerBuilt = false;
 try {
-  analyzerBuilt = existsSync(resolveDotnetAnalyzer({ repoRootHint: repoRoot }));
+  analyzerBuilt = existsSync(resolveDotnetAnalyzer());
 } catch {
   analyzerBuilt = false;
 }

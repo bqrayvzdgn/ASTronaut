@@ -1,14 +1,20 @@
 #!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import { Command } from "commander";
 import { analyzeCommand } from "./commands/analyze.js";
 import { ui } from "./ui.js";
+
+// Same relative location in apps/cli/dist and in the published package's dist.
+const { version } = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+) as { version: string };
 
 const program = new Command();
 
 program
   .name("astronaut")
   .description("Generate OpenAPI 3.1 from your source code (pure AST, no AI)")
-  .version("0.0.0");
+  .version(version);
 
 program
   .command("analyze")

@@ -11,6 +11,7 @@
     "build": "pnpm build:analyzers && pnpm -r --filter \"./packages/*\" --filter \"./apps/*\" build",
     "build:ts": "pnpm -r --filter \"./packages/*\" --filter \"./apps/*\" build",
     "gen:proto": "pnpm --filter @astronaut/core gen:proto",
+    "pack:npm": "pnpm build:ts && node scripts/build-package.mjs",
     "build:analyzers": "dotnet publish analyzers/dotnet/src/AsTronaut.Analyzer/AsTronaut.Analyzer.csproj -c Release -o analyzers/dotnet/dist",
     "cli": "pnpm --filter @astronaut/cli dev",
     "clean": "pnpm -r exec node -e \"require('fs').rmSync('dist',{recursive:true,force:true});require('fs').rmSync('.tsbuildinfo',{recursive:true,force:true})\"",
@@ -20,6 +21,7 @@
     "restore:fixtures": "bash scripts/restore-fixtures.sh"
   },
   "devDependencies": {
+    "esbuild": "^0.25.0",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
   }
