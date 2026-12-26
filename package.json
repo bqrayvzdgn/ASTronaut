@@ -13,9 +13,14 @@
     "gen:proto": "pnpm --filter @astronaut/core gen:proto",
     "build:analyzers": "dotnet publish analyzers/dotnet/src/AsTronaut.Analyzer/AsTronaut.Analyzer.csproj -c Release -o analyzers/dotnet/dist",
     "cli": "pnpm --filter @astronaut/cli dev",
-    "clean": "pnpm -r exec node -e \"require('fs').rmSync('dist',{recursive:true,force:true});require('fs').rmSync('.tsbuildinfo',{recursive:true,force:true})\""
+    "clean": "pnpm -r exec node -e \"require('fs').rmSync('dist',{recursive:true,force:true});require('fs').rmSync('.tsbuildinfo',{recursive:true,force:true})\"",
+    "test": "vitest run",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
+    "test:analyzer": "dotnet test analyzers/dotnet/Tests/AsTronaut.Analyzer.Tests/AsTronaut.Analyzer.Tests.csproj",
+    "restore:fixtures": "bash scripts/restore-fixtures.sh"
   },
   "devDependencies": {
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
   }
 }

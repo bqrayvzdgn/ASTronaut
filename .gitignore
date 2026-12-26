@@ -54,3 +54,7 @@ project.lock.json
 desktop.ini
 
 .claude
+
+fixtures/**/bin/
+fixtures/**/obj/
+coverage/

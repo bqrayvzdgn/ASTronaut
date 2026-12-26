@@ -80,7 +80,7 @@ public static class HttpResultConventions
     private static int? StatusFor(string helper, InvocationExpressionSyntax inv, SemanticModel model) =>
         helper == "StatusCode" ? ReadStatusCodeArg(inv, model) : StatusByName(helper);
 
-    private static int? StatusByName(string helper) => helper switch
+    public static int? StatusByName(string helper) => helper switch
     {
         "Ok" => 200,
         "Created" or "CreatedAtAction" or "CreatedAtRoute" => 201,
@@ -103,7 +103,7 @@ public static class HttpResultConventions
     private static bool IsFileHelper(string helper) => helper is
         "File" or "PhysicalFile" or "FileStreamResult" or "FileContentResult";
 
-    private static Schema BinarySchema() =>
+    public static Schema BinarySchema() =>
         new() { Kind = Schema.Types.Kind.Primitive, PrimitiveType = "string", Format = "binary" };
 
     private static int? ReadStatusCodeArg(InvocationExpressionSyntax inv, SemanticModel model)

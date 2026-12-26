@@ -229,6 +229,17 @@ pnpm build
 
 On Windows, if PowerShell blocks `pnpm` with an execution-policy error, use `pnpm.cmd`.
 
+## Tests
+
+```bash
+pnpm test               # TypeScript unit tests
+pnpm test:analyzer      # .NET analyzer tests
+pnpm restore:fixtures   # once, before the end-to-end tests
+pnpm test:e2e           # analyzer to OpenAPI, compared with the expected files under fixtures/
+```
+
+The end-to-end tests need `pnpm build` first. After an intended output change, run `pnpm test:e2e -u` and review the diff.
+
 ## Usage
 
 There's no npm package yet, so you run the CLI from a clone:
@@ -288,7 +299,7 @@ For development, `pnpm cli analyze <path>` runs the CLI from source through `tsx
 - Inputs can be a `.csproj`, `.sln`, or `.slnx`. Only C# projects are analyzed.
 
 **Routing**
-- Routes come from a class-level `[Route]` combined with `[HttpGet]`, `[HttpPost]`, `[HttpPut]`, `[HttpDelete]`, `[HttpPatch]`, `[HttpHead]`, `[HttpOptions]` and `[AcceptVerbs]` templates.
+- Routes come from the `[Route]` on the class or the nearest base class, combined with a method-level `[Route]` or `[HttpGet]`, `[HttpPost]`, `[HttpPut]`, `[HttpDelete]`, `[HttpPatch]`, `[HttpHead]`, `[HttpOptions]` and `[AcceptVerbs]` templates. An action that has `[Route]` but no HTTP verb attribute is skipped with warning `W005`.
 - The `[controller]` and `[action]` tokens are replaced. A method template that starts with `/` overrides the class route.
 - Route constraints `int`, `long`, `float`, `double`, `decimal`, `bool`, `datetime`, `guid`, `alpha`, `min`, `max`, `range`, `minlength`, `maxlength`, `length` and `regex` become types and JSON Schema constraints.
 - Optional (`{id?}`), default-value (`{id=1}`) and catch-all (`{*path}`) segments are normalized.
@@ -303,8 +314,8 @@ For development, `pnpm cli analyze <path>` runs the CLI from source through `tsx
 - `[Consumes]` sets the request content types.
 
 **Responses**
-- Responses can be declared with `[ProducesResponseType]` (the generic form and the `typeof` form) and `[ProducesDefaultResponseType]`.
-- If nothing is declared, responses are inferred from `return` statements that call `ControllerBase` helpers such as `Ok`, `Created`, `CreatedAtAction`, `NoContent`, `NotFound`, `BadRequest`, `Conflict`, `Problem`, `File` and `StatusCode(int)`.
+- Responses can be declared with `[ProducesResponseType]` (the generic form and the `typeof` form) and `[ProducesDefaultResponseType]`. If only error responses are declared, the success response is still inferred.
+- If nothing is declared, typed `IResult` return types such as `Results<Ok<T>, NotFound>` are read first. Otherwise responses are inferred from `return` statements that call `Results`, `TypedResults` or `ControllerBase` helpers such as `Ok`, `Created`, `CreatedAtAction`, `NoContent`, `NotFound`, `BadRequest`, `Conflict`, `Problem`, `File` and `StatusCode(int)`, including a result kept in a local variable. A value returned directly from an `ActionResult<T>` action counts as `200`.
 - Otherwise they fall back to the return type and HTTP method. `Task<T>`, `ValueTask<T>` and `ActionResult<T>` are unwrapped. POST defaults to `201`, and a PUT, PATCH or DELETE without a body defaults to `204`.
 - `[Produces]` sets the response content types.
 
@@ -313,7 +324,7 @@ For development, `pnpm cli analyze <path>` runs the CLI from source through `tsx
 - Public classes and structs are placed in `components.schemas` and referenced with `$ref`. Self-referencing types are supported. Anonymous and non-public types are inlined.
 - Nullability comes from nullable reference types and `Nullable<T>`, and is emitted the OpenAPI 3.1 way: `type: [T, "null"]` or `oneOf` with `null`.
 - A property is required if it has the `required` keyword, has a non-nullable type, or carries `[Required]`.
-- These data annotations are supported: `[Required]`, `[StringLength]`, `[MinLength]`, `[MaxLength]`, `[Length]`, `[Range]` (including the exclusive bounds), `[RegularExpression]`, `[EmailAddress]`, `[Url]`, `[Phone]` and `[DataType]`.
+- These data annotations are supported, on properties and on record constructor parameters: `[Required]`, `[StringLength]`, `[MinLength]`, `[MaxLength]`, `[Length]`, `[Range]` (including the exclusive bounds), `[RegularExpression]`, `[EmailAddress]`, `[Url]`, `[Phone]` and `[DataType]`.
 - These `System.Text.Json` features are supported: `[JsonPropertyName]`, `[JsonIgnore]` (unconditional or `Always`), `[JsonInclude]` fields, and `[JsonPolymorphic]` with `[JsonDerivedType]`, which becomes `oneOf` with a `discriminator`. Newtonsoft's `[JsonProperty]` is also read.
 - Property naming defaults to camelCase. Snake case, kebab case and as-is naming are detected from a `JsonSerializerOptions.PropertyNamingPolicy = ...` assignment in the project.
 - Enums are integers by default. They become strings if a `JsonStringEnumConverter` (or Newtonsoft `StringEnumConverter`) is created anywhere in the project, or if the enum has a string-enum `[JsonConverter]`. Member names honor `[JsonPropertyName]` and `[EnumMember]`. Numeric `[Flags]` enums have no `enum` list; their bit values are written in the description.
@@ -335,15 +346,13 @@ For development, `pnpm cli analyze <path>` runs the CLI from source through `tsx
 ## Known limitations
 
 - **Minimal APIs are not supported.** `app.MapGet(...)` and the other `Map*` endpoints are not analyzed, and neither are conventional (non-attribute) routes. Only attribute-routed controllers are found.
-- **A method-level `[Route]` is ignored.** Only the class-level `[Route]` and the templates on the HTTP verb attributes are combined.
-- **Response inference is syntactic.** It recognizes direct `return Helper(...)` calls, including those in expression bodies, conditional and switch arms, and functions passed to `Match(...)`. A result stored in a variable and returned later falls back to the return type.
+- **Response inference is syntactic.** It recognizes direct `return Helper(...)` calls, including those in expression bodies, conditional and switch arms, and functions passed to `Match(...)`. Results built by your own helper methods are read from the helper's return type, not from its body.
 - **Interface-typed parameters are treated as injected services**, even when an interface is used as a request DTO.
 - **With nullable reference types disabled** (`<Nullable>disable</Nullable>`), reference-type properties are only required when marked `[Required]` or `required`.
 - **Auth details are approximate.** Authorization policies and roles have no OpenAPI equivalent and are ignored. A custom scheme name is emitted as an HTTP bearer scheme. For `oauth2` and `openIdConnect`, the token URL and discovery URL can't be known from source, so placeholder `https://example.com/...` values are written, with a description saying so.
 - **Some fields are never filled in:** no `servers`, no examples or default values, and no response headers.
 - **Every public type reachable from an endpoint goes into `components.schemas`**, including nested types. Schemas that nothing references are left out.
 - **Serializer configuration is detected with a heuristic.** If a `JsonStringEnumConverter` or naming-policy assignment appears anywhere in the project's source, it applies to the whole project, regardless of which serializer options it was registered on.
-- There's no automated test suite yet. CI only builds the project (`pnpm gen:proto`, then `pnpm build`), and behavior is verified by running the CLI against real projects.
 
 ## Security note
 
@@ -366,8 +375,9 @@ The `ASTRONAUT_DOTNET_ANALYZER` environment variable overrides the path to the a
 │       ├── Discovery/        # project/solution resolution, MSBuildWorkspace loading
 │       ├── Controllers/      # controller walker, route templates, results, auth, XML docs
 │       ├── SchemaInference/  # C# type → schema, data annotations, enum/naming-policy detection
-│       └── Diagnostics/      # warning/error codes (W003, W004, W007, W008, E001)
+│       └── Diagnostics/      # warning/error codes (W003, W004, W005, W007, W008, E001)
 ├── proto/parser.proto        # the IR contract between the two runtimes
+├── fixtures/dotnet/          # sample projects and expected specs for the end-to-end tests
 └── global.json               # pins the .NET 8 SDK
 ```
 
