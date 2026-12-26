@@ -298,9 +298,16 @@ public sealed class TypeToSchema
 
                 var propSchema = Map(member.Type);
                 propSchema = DataAnnotationReader.Apply(propSchema, member);
+                var recordParameter = RecordParameter(member);
+                if (recordParameter is not null)
+                {
+                    propSchema = DataAnnotationReader.Apply(propSchema, recordParameter);
+                }
                 properties[propName] = propSchema;
 
-                if (IsRequired(member) || DataAnnotationReader.HasRequired(member))
+                if (IsRequired(member)
+                    || DataAnnotationReader.HasRequired(member)
+                    || (recordParameter is not null && DataAnnotationReader.HasRequired(recordParameter)))
                 {
                     required.Add(propName);
                 }
@@ -354,11 +361,17 @@ public sealed class TypeToSchema
                 if (!seen.Add(name)) continue;
 
                 var schema = DataAnnotationReader.Apply(Map(member.Type), member);
+                var recordParameter = RecordParameter(member);
+                if (recordParameter is not null)
+                {
+                    schema = DataAnnotationReader.Apply(schema, recordParameter);
+                }
                 var implicitlyRequired = IsRequiredMember(member.Type, requiredKeyword: false)
                     && (valueTypesRequired || !member.Type.IsValueType)
                     && !HasDefaultValue(member);
                 var required = member.IsRequired
                     || DataAnnotationReader.HasRequired(member)
+                    || (recordParameter is not null && DataAnnotationReader.HasRequired(recordParameter))
                     || implicitlyRequired;
 
                 result.Add(new ParamInfo { Name = name, Schema = schema, Required = required });
@@ -390,6 +403,16 @@ public sealed class TypeToSchema
             }
         }
         return false;
+    }
+
+    private static IParameterSymbol? RecordParameter(IPropertySymbol property)
+    {
+        if (!property.ContainingType.IsRecord) return null;
+        return property.ContainingType.InstanceConstructors
+            .SelectMany(c => c.Parameters)
+            .FirstOrDefault(p => p.Name == property.Name
+                && p.DeclaringSyntaxReferences.Any(r => property.DeclaringSyntaxReferences.Any(
+                    other => other.SyntaxTree == r.SyntaxTree && other.Span == r.Span)));
     }
 
     private Schema BuildTupleSchema(INamedTypeSymbol tuple)

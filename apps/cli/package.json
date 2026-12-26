@@ -7,10 +7,14 @@
   "bin": {
     "astronaut": "./dist/bin.js"
   },
-  "files": ["dist", "src"],
+  "files": [
+    "dist",
+    "src"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "dev": "node --import tsx/esm src/bin.ts"
+    "dev": "node --import tsx/esm src/bin.ts",
+    "test": "vitest run"
   },
   "dependencies": {
     "@astronaut/core": "workspace:*",
@@ -22,6 +26,8 @@
   "devDependencies": {
     "@types/node": "^22.10.2",
     "tsx": "^4.19.2",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8",
+    "@seriousme/openapi-schema-validator": "^2.9.0"
   }
 }

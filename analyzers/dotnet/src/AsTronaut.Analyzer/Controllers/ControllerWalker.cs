@@ -105,7 +105,7 @@ public sealed class ControllerWalker
     {
         if (IsApiExplorerIgnored(type)) return;
 
-        var classRoute = ExtractRouteTemplate(type, type.Name);
+        var classRoutes = ExtractClassRoutes(type);
         var classTag = StripControllerSuffix(type.Name);
         var controllerObsolete = AttributeReader.HasAttribute(type, "Obsolete");
         var apiVersions = ExtractApiVersions(type);
@@ -119,21 +119,44 @@ public sealed class ControllerWalker
 
             var actionVersions = ResolveActionVersions(method, apiVersions);
 
-            foreach (var (verb, methodRouteTemplate) in CollectVerbRoutes(method))
+            var verbRoutes = CollectVerbRoutes(method).ToList();
+            if (verbRoutes.Count == 0 && AttributeReader.HasAttribute(method, "Route"))
             {
-                var combined = CombineRoutes(classRoute, methodRouteTemplate);
-                var withPlaceholders = ApplyPlaceholders(combined, type.Name, method.Name);
+                _errors.Add(MakeVerblessRouteError(method, filePath));
+            }
 
-                foreach (var template in ExpandApiVersions(withPlaceholders, actionVersions))
+            foreach (var (verb, methodRouteTemplate) in verbRoutes)
+            {
+                foreach (var classRoute in classRoutes)
                 {
-                    var parsed = RouteTemplateParser.Parse(template);
+                    var combined = CombineRoutes(classRoute, methodRouteTemplate);
+                    var withPlaceholders = ApplyPlaceholders(combined, type.Name, method.Name);
 
-                    var route = BuildRoute(method, verb, parsed, classTag, filePath);
-                    if (methodObsolete) route.Deprecated = true;
-                    _routes.Add(route);
+                    foreach (var template in ExpandApiVersions(withPlaceholders, actionVersions))
+                    {
+                        var parsed = RouteTemplateParser.Parse(template);
+
+                        var route = BuildRoute(method, verb, parsed, classTag, filePath);
+                        if (methodObsolete) route.Deprecated = true;
+                        _routes.Add(route);
+                    }
                 }
             }
         }
+    }
+
+    private ParseError MakeVerblessRouteError(IMethodSymbol method, string filePath)
+    {
+        var source = MakeSourceLocation(method, filePath);
+        return new ParseError
+        {
+            File = source.File,
+            Line = source.Line,
+            Message = $"Action '{method.ContainingType.Name}.{method.Name}' has [Route] but no HTTP verb "
+                + "attribute and was skipped; add [HttpGet], [HttpPost] or similar.",
+            Severity = "warning",
+            Code = DiagnosticCodes.MissingVerb,
+        };
     }
 
     private static IEnumerable<IMethodSymbol> CollectActionMethods(INamedTypeSymbol type)
@@ -178,23 +201,51 @@ public sealed class ControllerWalker
 
     private static IEnumerable<(string Verb, string Template)> CollectVerbRoutes(IMethodSymbol method)
     {
+        var declared = new List<(string Verb, string? Template)>();
         foreach (var http in AttributeReader.FindAttributes(method, HttpAttributeNames))
         {
             var verb = ResolveVerb(http.AttributeClass?.Name ?? "");
             if (verb is null) continue;
-            yield return (verb, AttributeReader.GetStringArg(http, 0) ?? "");
+            declared.Add((verb, AttributeReader.GetStringArg(http, 0)));
         }
 
         foreach (var accept in AttributeReader.FindAttributes(method, "AcceptVerbs"))
         {
-            var template = AttributeReader.GetNamedStringArg(accept, "Route") ?? "";
+            var template = AttributeReader.GetNamedStringArg(accept, "Route");
             foreach (var raw in AttributeReader.GetStringArgs(accept))
             {
                 var verb = raw.Trim().ToUpperInvariant();
                 if (verb.Length == 0) continue;
-                yield return (verb, template);
+                declared.Add((verb, template));
             }
         }
+
+        var methodRoutes = RouteTemplatesOf(method);
+        foreach (var (verb, template) in declared)
+        {
+            if (template is not null)
+            {
+                yield return (verb, template);
+            }
+            else if (methodRoutes.Count == 0)
+            {
+                yield return (verb, "");
+            }
+            else
+            {
+                foreach (var route in methodRoutes) yield return (verb, route);
+            }
+        }
+    }
+
+    private static List<string> RouteTemplatesOf(ISymbol symbol)
+    {
+        var templates = new List<string>();
+        foreach (var attr in AttributeReader.FindAttributes(symbol, "Route"))
+        {
+            if (AttributeReader.GetStringArg(attr, 0) is { } template) templates.Add(template);
+        }
+        return templates;
     }
 
     private static string? ResolveVerb(string attrName)
@@ -205,12 +256,14 @@ public sealed class ControllerWalker
         return HttpAttributeToMethod.TryGetValue(name, out var verb) ? verb : null;
     }
 
-    private static string ExtractRouteTemplate(INamedTypeSymbol type, string typeName)
+    private static List<string> ExtractClassRoutes(INamedTypeSymbol type)
     {
-        var routeAttr = AttributeReader.FindAttribute(type, "Route");
-        if (routeAttr is null) return "";
-        var template = AttributeReader.GetStringArg(routeAttr, 0) ?? "";
-        return template;
+        for (var t = type; t is not null; t = t.BaseType)
+        {
+            var templates = RouteTemplatesOf(t);
+            if (templates.Count > 0) return templates;
+        }
+        return new List<string> { "" };
     }
 
     private static string CombineRoutes(string classRoute, string methodRoute)
@@ -383,9 +436,8 @@ public sealed class ControllerWalker
 
         var declaredResponses = ResponseTypeReader.Read(method, typeMapper);
         var responses = declaredResponses.Count > 0
-            ? CompleteDeclaredSchemas(declaredResponses, method, typeMapper, verb)
-            : ControllerResultReader.TryRead(method, _compilation, typeMapper)
-              ?? BuildResponses(method, typeMapper, verb);
+            ? CompleteDeclaredResponses(declaredResponses, method, typeMapper, verb)
+            : InferResponses(method, typeMapper, verb);
 
         var produces = ReadContentTypes(method, "Produces");
         if (produces.Count > 0)
@@ -427,13 +479,18 @@ public sealed class ControllerWalker
         return copy;
     }
 
-    private List<ResponseInfo> CompleteDeclaredSchemas(
+    private List<ResponseInfo> InferResponses(IMethodSymbol method, TypeToSchema mapper, string verb) =>
+        TypedResultReader.TryRead(method.ReturnType, mapper)
+        ?? ControllerResultReader.TryRead(method, _compilation, mapper)
+        ?? BuildResponses(method, mapper, verb);
+
+    private List<ResponseInfo> CompleteDeclaredResponses(
         List<ResponseInfo> declared, IMethodSymbol method, TypeToSchema mapper, string verb)
     {
-        if (declared.All(r => r.Schema is not null)) return declared;
+        var declaresSuccess = declared.Any(r => r.Status < 400);
+        if (declaresSuccess && declared.All(r => r.Schema is not null)) return declared;
 
-        var inferred = ControllerResultReader.TryRead(method, _compilation, mapper)
-                       ?? BuildResponses(method, mapper, verb);
+        var inferred = InferResponses(method, mapper, verb);
 
         var schemaByStatus = new Dictionary<int, ResponseInfo>();
         foreach (var r in inferred)
@@ -441,13 +498,14 @@ public sealed class ControllerWalker
             if (r.Schema is null) continue;
             if (!schemaByStatus.ContainsKey(r.Status)) schemaByStatus[r.Status] = r;
         }
-        if (schemaByStatus.Count == 0) return declared;
 
-        return declared
+        var completed = declared
             .Select(r => r.Schema is null && schemaByStatus.TryGetValue(r.Status, out var src)
                 ? WithSchema(r, src)
                 : r)
             .ToList();
+        if (!declaresSuccess) completed.InsertRange(0, inferred.Where(r => r.Status < 400));
+        return completed;
     }
 
     private static ResponseInfo WithSchema(ResponseInfo response, ResponseInfo source)

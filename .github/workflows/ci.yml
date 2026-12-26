@@ -32,3 +32,10 @@ jobs:
       - run: pnpm gen:proto
 
       - run: pnpm build
+      - run: pnpm test
+
+      - run: pnpm test:analyzer
+
+      - run: pnpm restore:fixtures
+
+      - run: pnpm test:e2e
