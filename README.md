@@ -5,7 +5,7 @@
 ASTronaut is a CLI. It reads a controller-based ASP.NET Core project with Roslyn, works out the routes, parameters, request and response types, and auth requirements, and writes an OpenAPI 3.1 document as YAML or JSON.
 
 ```bash
-node apps/cli/dist/bin.js analyze ./src/MyApi -o openapi.yaml
+astronaut analyze ./src/MyApi -o openapi.yaml
 ```
 
 ## Why
@@ -99,7 +99,7 @@ public class CreateTodoRequest
 }
 ```
 
-Output from `node apps/cli/dist/bin.js analyze ./TodoApi -o openapi.yaml`. This is an excerpt from a real run: the `List` and `Delete` operations and the `CreateTodoRequest` schema are left out.
+Output from `astronaut analyze ./TodoApi -o openapi.yaml`. This is an excerpt from a real run: the `List` and `Delete` operations and the `CreateTodoRequest` schema are left out.
 
 ```yaml
 openapi: 3.1.0
@@ -199,29 +199,46 @@ The output above shows several inferences:
 - The enum is emitted as strings because the project registers `JsonStringEnumConverter`.
 - `[AllowAnonymous]` on `List` removes the controller-level security requirement for that operation.
 
-## Prerequisites
+## Install
 
-| Tool | Version | Source |
+You need two things on your machine:
+
+| Tool | Version | Why |
 | --- | --- | --- |
-| .NET SDK | 8.0 (8.0.100 or later; a newer SDK alone is not enough) | `global.json`: `8.0.100`, `rollForward: latestFeature` |
-| Node.js | 20 or later | `engines` in `package.json` |
-| pnpm | 10.33.0 | `packageManager` in `package.json`, so `corepack enable` works |
+| Node.js | 20 or later | Runs the CLI |
+| .NET SDK | 8.0 or later | Runs the analyzer. You need the full **SDK**, not just the runtime, because target projects are loaded through MSBuild. |
 
-You need the full **SDK**, not just the runtime, because the analyzer loads target projects through MSBuild.
+The package name is `astronaut-openapi` and the command it installs is `astronaut`:
 
-The analyzer is a .NET 8 app. It has been run against both `net8.0` and `net10.0` target projects, with a .NET 10 SDK installed alongside .NET 8.
+```bash
+npm install -g astronaut-openapi
+# or, without installing
+npx astronaut-openapi analyze ./src/MyApi -o openapi.yaml
+```
 
-## Build
+The package is not on the npm registry until the first release is published. Until then, [build it from a checkout](#build-from-source) and install the file:
+
+```bash
+pnpm pack:npm
+npm install -g ./dist-npm/astronaut-openapi-0.1.0.tgz
+```
+
+The analyzer ships prebuilt inside the package, so installing it compiles nothing.
+
+## Build from source
+
+Building needs the **.NET 8 SDK** (8.0.100 or later; a newer SDK alone is not enough, because `global.json` pins it), Node.js 20 or later, and pnpm 10.33.0 (`corepack enable` picks it up from `package.json`).
 
 ```bash
 pnpm install
 pnpm build
 ```
 
-`pnpm build` publishes the analyzer to `analyzers/dotnet/dist/` and then compiles the TypeScript packages. The other scripts in the root `package.json` are:
+`pnpm build` publishes the analyzer to `analyzers/dotnet/dist/` and then compiles the TypeScript packages. The CLI then runs as `node apps/cli/dist/bin.js`. The other scripts in the root `package.json` are:
 
 | Script | What it does |
 | --- | --- |
+| `pnpm pack:npm` | Builds the publishable npm package in `dist-npm/` |
 | `pnpm build:analyzers` | Publishes only the .NET analyzer |
 | `pnpm build:ts` | Builds only the TypeScript packages (the analyzer must already be in `dist/`) |
 | `pnpm gen:proto` | Regenerates the TypeScript IR types from `proto/parser.proto` |
@@ -242,10 +259,8 @@ The end-to-end tests need `pnpm build` first. After an intended output change, r
 
 ## Usage
 
-There's no npm package yet, so you run the CLI from a clone:
-
 ```bash
-node apps/cli/dist/bin.js analyze <path> [options]
+astronaut analyze <path> [options]
 ```
 
 `<path>` can be a project directory, a `.csproj`, a `.sln`, or a `.slnx`. If you pass a directory, ASTronaut prefers a solution file over a project file. When there are several candidates, it picks the first in ordinal path order and prints a warning. To target one project in a multi-project folder, pass its `.csproj` explicitly.
@@ -262,13 +277,13 @@ Examples:
 
 ```bash
 # YAML to a file
-node apps/cli/dist/bin.js analyze ./src/MyApi/MyApi.csproj -o openapi.yaml
+astronaut analyze ./src/MyApi/MyApi.csproj -o openapi.yaml
 
 # JSON to stdout, piped elsewhere; diagnostics stay on stderr
-node apps/cli/dist/bin.js analyze ./src/MyApi --json > openapi.json
+astronaut analyze ./src/MyApi --json > openapi.json
 
 # Fail a CI job on analyzer errors or an invalid spec
-node apps/cli/dist/bin.js analyze ./MySolution.sln --strict -o openapi.yaml
+astronaut analyze ./MySolution.sln --strict -o openapi.yaml
 ```
 
 For development, `pnpm cli analyze <path>` runs the CLI from source through `tsx`, so you don't have to run `tsc` first. Keep these points in mind:

@@ -27,7 +27,7 @@ const FAILURE_FIXTURES = new Set<string>(["diagnostics-load-failure"]);
 // the suite does not require a .NET toolchain just to load.
 let analyzerBuilt = false;
 try {
-  analyzerBuilt = existsSync(resolveDotnetAnalyzer({ repoRootHint: repoRoot }));
+  analyzerBuilt = existsSync(resolveDotnetAnalyzer());
 } catch {
   analyzerBuilt = false;
 }

@@ -3,9 +3,9 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AnalyzerNotFoundError } from "./errors.js";
 
-const ANALYZER_REL_PATH = "analyzers/dotnet/dist/AsTronaut.Analyzer.dll";
+const DLL_NAME = "AsTronaut.Analyzer.dll";
 
-export function resolveDotnetAnalyzer(opts: { repoRootHint?: string } = {}): string {
+export function resolveDotnetAnalyzer(): string {
   const envOverride = process.env.ASTRONAUT_DOTNET_ANALYZER;
   if (envOverride && envOverride.length > 0) {
     if (!existsSync(envOverride)) {
@@ -14,22 +14,19 @@ export function resolveDotnetAnalyzer(opts: { repoRootHint?: string } = {}): str
     return envOverride;
   }
 
-  const candidates: string[] = [];
-  if (opts.repoRootHint) {
-    candidates.push(resolve(opts.repoRootHint, ANALYZER_REL_PATH));
-  }
-  candidates.push(...defaultRepoRootSearchPaths());
+  // Both candidates are relative to this file, never to the working directory:
+  // whatever DLL is found here gets executed.
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    // Installed npm package: dist/bin.js next to analyzer/.
+    resolve(here, "..", "analyzer", DLL_NAME),
+    // Repository checkout: packages/parser-bridge/{src,dist}.
+    resolve(here, "..", "..", "..", "analyzers", "dotnet", "dist", DLL_NAME),
+  ];
 
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;
   }
 
-  throw new AnalyzerNotFoundError(candidates[candidates.length - 1] ?? ANALYZER_REL_PATH);
-}
-
-function defaultRepoRootSearchPaths(): string[] {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const fromBuild = resolve(here, "..", "..", "..", "..", ANALYZER_REL_PATH);
-  const fromSrc = resolve(here, "..", "..", "..", ANALYZER_REL_PATH);
-  return [fromBuild, fromSrc];
+  throw new AnalyzerNotFoundError(candidates.join(" or "));
 }

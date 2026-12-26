@@ -1,6 +1,6 @@
 export class AnalyzerNotFoundError extends Error {
   constructor(public readonly searched: string) {
-    super(`Analyzer binary not found at ${searched}. Run \`pnpm build:analyzers\` first.`);
+    super(`Analyzer binary not found at ${searched}. Reinstall the package, or run \`pnpm build:analyzers\` in a checkout.`);
     this.name = "AnalyzerNotFoundError";
   }
 }

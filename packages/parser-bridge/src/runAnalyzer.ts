@@ -15,9 +15,7 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 const STDERR_TAIL_BYTES = 4_000;
 
 export async function runAnalyzer(options: RunAnalyzerOptions): Promise<ParseResult> {
-  const analyzer =
-    options.analyzerPath ??
-    resolveDotnetAnalyzer(options.repoRootHint ? { repoRootHint: options.repoRootHint } : {});
+  const analyzer = options.analyzerPath ?? resolveDotnetAnalyzer();
   const args = ["exec", analyzer, options.projectPath];
   if (options.repoRootHint) {
     args.push("--cwd", options.repoRootHint);
